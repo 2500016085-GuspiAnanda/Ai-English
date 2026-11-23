@@ -281,6 +281,33 @@ def test_tts_hanya_untuk_pemilik_sesi_yang_masih_baru(client, monkeypatch, sesi_
     assert client.post("/api/tts", json={"text": "Hi", **sesi_tts}).status_code == 403
 
 
+def test_tts_server_lokal_mati_503_agar_browser_memakai_suara_cadangan(client, monkeypatch, sesi_tts):
+    import tts
+
+    def mati(text, mood, persona):
+        raise tts.Unavailable("server suara lokal tidak bisa dihubungi")
+        yield  # noqa: menjadikannya generator
+
+    monkeypatch.setattr("tts.available", lambda: True)
+    monkeypatch.setattr("tts.stream_speech", mati)
+    r = client.post("/api/tts", json={"text": "Hi", **sesi_tts})
+    assert r.status_code == 503 and "jalankan_suara.cmd" in r.json()["detail"]
+
+
+def test_tts_info_memberi_tahu_mesin_suara_yang_aktif(client, monkeypatch):
+    """Frontend memakai jawaban ini untuk memilih: suara lokal untuk semua balasan, Gemini hanya yang emosional."""
+    monkeypatch.delenv("LOCAL_TTS_URL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert client.get("/api/tts/info").json() == {"engine": None}
+    monkeypatch.setenv("GEMINI_API_KEY", "palsu")
+    assert client.get("/api/tts/info").json() == {"engine": "gemini"}
+    monkeypatch.setenv("LOCAL_TTS_URL", "http://127.0.0.1:1")
+    monkeypatch.setattr("tts.local_ready", lambda timeout=1.0: True)
+    assert client.get("/api/tts/info").json() == {"engine": "lokal"}
+    monkeypatch.setattr("tts.local_ready", lambda timeout=1.0: False)   # server lokal belum siap -> suara browser
+    assert client.get("/api/tts/info").json() == {"engine": None}
+
+
 # --- Deploy: Netlify (halaman) + Render (backend) --------------------------------------------
 
 def test_health_untuk_membangunkan_server(client):

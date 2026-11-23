@@ -31,6 +31,9 @@ Tujuan utama: portofolio belajar agentic AI (tool calling, memori, planner).
 - Suara tutor: Gemini TTS (`tts.py`, `gemini-3.8-flash-tts`, WAJIB API `v1beta`), `GEMINI_API_KEY` di `.env` (opsional).
   Suara Bodi (galak) / Fola (lembut), catatan sutradara per mood. Paket gratis 10 suara/hari: Gemini hanya untuk mood
   marah/koreksi/senang; selebihnya & saat gagal/kuota habis memakai suara browser.
+  Mesin "lokal" (diutamakan bila `LOCAL_TTS_URL` diisi dan server siap): `suara_lokal.py` = Chatterbox kloning suara
+  (`CHATTERBOX_VOICE`, bahasa `ms`, GPU, Python venv terpisah, `jalankan_suara.cmd`), dipakai untuk SEMUA balasan.
+  Hanya di laptop; versi online (Render) tidak punya GPU. Frontend memilih mesin lewat `GET /api/tts/info`.
 - Jalankan web: `uv run python manage.py runserver`, CLI: `uv run main.py`
 - Tes: `uv run pytest` (LLM & Gemini tiruan, tanpa biaya). Setelah mengubah prompt, WAJIB juga
   `RUN_LIVE=1 uv run pytest tests/test_live.py`: perubahan prompt bisa diam-diam menghentikan tool calling.

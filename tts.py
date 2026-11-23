@@ -1,17 +1,22 @@
-"""TTS Gemini: balasan tutor dibacakan dengan intonasi sesuai mood giliran dan gaya mentor.
+"""Suara tutor dari server: balasan dibacakan dengan emosi sesuai mood giliran dan gaya mentor.
 
 Suara browser (Web Speech API) hanya bisa mengatur kecepatan dan tinggi nada secara rata, jadi terdengar datar.
-Gemini TTS "berakting" mengikuti catatan sutradara, dan kalimat campuran Indonesia-Inggris dibaca dalam satu suara.
+Ada dua mesin, dipilih otomatis:
 
-Pengaturan berasal dari uji dengar yang disetujui pengguna (2026-11-15):
-- model gemini-3.8-flash-tts, suara Bodi (galak) / Fola (lembut)
-- naskah berformat "## Director's notes:" + "## Transcript:" seperti di AI Studio
-- API v1beta: versi bawaan library (v1) menolak speech_config dengan error 400
+1. "lokal"  (LOCAL_TTS_URL diisi): server Chatterbox di laptop sendiri (suara_lokal.py). Gratis tanpa kuota,
+   suara tiruan dari satu rekaman contoh, bahasa Melayu (paling dekat ke Indonesia), tempo pelan.
+   Butuh GPU + venv Python 3.11 terpisah, jadi hanya untuk menjalankan aplikasi di laptop, bukan di Render.
+2. "gemini" (GEMINI_API_KEY diisi): Gemini TTS "berakting" mengikuti catatan sutradara. Paket gratis 10 suara/hari.
+   Pengaturan dari uji dengar 2026-11-15: model gemini-3.8-flash-tts, suara Bodi (galak) / Fola (lembut),
+   naskah "## Director's notes:" + "## Transcript:", API v1beta (v1 menolak speech_config dengan error 400).
 
-Keluaran: potongan audio PCM 16-bit mono 24 kHz (little-endian), dialirkan begitu tersedia.
+Keluaran keduanya sama: potongan audio PCM 16-bit mono 24 kHz (little-endian), dialirkan begitu tersedia.
 """
 
+import json
 import os
+import urllib.error
+import urllib.request
 import warnings
 
 from dotenv import load_dotenv
@@ -55,8 +60,52 @@ class QuotaExceeded(Exception):
     """Kuota Gemini habis (HTTP 429). Paket gratis: hanya 10 permintaan suara per hari per model."""
 
 
+class Unavailable(Exception):
+    """Server suara lokal tidak bisa dihubungi atau belum selesai memuat model."""
+
+
+def local_url() -> str:
+    return os.environ.get("LOCAL_TTS_URL", "").rstrip("/")
+
+
+def engine() -> str | None:
+    """Mesin yang dipakai: "lokal" diutamakan bila dikonfigurasi, lalu "gemini", atau None (suara browser)."""
+    if local_url():
+        return "lokal"
+    if os.environ.get("GEMINI_API_KEY"):
+        return "gemini"
+    return None
+
+
 def available() -> bool:
-    return bool(os.environ.get("GEMINI_API_KEY"))
+    return engine() is not None
+
+
+def local_ready(timeout: float = 1.0) -> bool:
+    """Cek cepat: server lokal jalan DAN model sudah dimuat (memuat model butuh ±10 detik setelah dinyalakan)."""
+    try:
+        with urllib.request.urlopen(local_url() + "/health", timeout=timeout) as r:
+            return bool(json.load(r).get("siap"))
+    except (OSError, ValueError):
+        return False
+
+
+def _stream_local(text: str, mood: str, persona: str):
+    req = urllib.request.Request(local_url() + "/tts", method="POST",
+                                 data=json.dumps({"text": text, "mood": mood, "persona": persona}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        # timeout per baca: satu kalimat panjang bisa butuh beberapa detik di GPU laptop
+        resp = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 503:
+            raise Unavailable("model suara lokal belum selesai dimuat") from e
+        raise
+    except OSError as e:   # server belum dinyalakan (connection refused) atau timeout
+        raise Unavailable(f"server suara lokal tidak bisa dihubungi di {local_url()}") from e
+    with resp:
+        while chunk := resp.read(8192):
+            yield chunk
 
 
 def _get_client():
@@ -75,7 +124,14 @@ def script(text: str, mood: str = "netral", persona: str = "galak") -> str:
 
 
 def stream_speech(text: str, mood: str = "netral", persona: str = "galak"):
-    """Generator potongan audio PCM. Error layanan dilempar apa adanya (ditangani view)."""
+    """Generator potongan audio PCM dari mesin yang aktif. Error layanan dilempar apa adanya (ditangani view)."""
+    if engine() == "lokal":
+        yield from _stream_local(text, mood, persona)
+        return
+    yield from _stream_gemini(text, mood, persona)
+
+
+def _stream_gemini(text: str, mood: str, persona: str):
     config = types.GenerateContentConfig(
         temperature=1,
         response_modalities=["audio"],

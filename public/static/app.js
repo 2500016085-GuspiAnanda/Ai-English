@@ -477,12 +477,26 @@ function stopSpeaking() {
 }
 
 // =====================================================================
-// Suara Gemini (server /api/tts): intonasi ikut mood & gaya mentor.
+// Suara server (/api/tts): Chatterbox lokal ("lokal") atau Gemini ("gemini"); emosi ikut mood & gaya mentor.
 // Server mengalirkan PCM 16-bit mono 24 kHz; tiap potongan langsung dijadwalkan di Web Audio,
 // jadi tutor mulai bicara sebelum seluruh audio selesai dibuat. Gagal -> suara browser (di bawah).
 // =====================================================================
 const TTS_RATE = 24000;
-let serverTts = true;          // jadi false bila server menjawab 503 (GEMINI_API_KEY belum diisi)
+let serverTts = true;          // jadi false bila server menjawab 503/429 (mesin suara mati / kuota habis)
+let ttsEngine = null;          // dari /api/tts/info: "lokal" | "gemini" | null (suara browser)
+let ttsCheckedAt = 0;
+
+// Dicek saat halaman dibuka, lalu dicek ulang (paling sering tiap 20 detik) selama mesinnya belum ada:
+// server suara lokal boleh dinyalakan belakangan tanpa memuat ulang halaman.
+async function refreshTtsEngine() {
+  if (performance.now() - ttsCheckedAt < 20000 && ttsCheckedAt) return;
+  ttsCheckedAt = performance.now();
+  try {
+    const engine = (await api("/api/tts/info")).engine ?? null;
+    if (engine && engine !== ttsEngine) serverTts = true;   // mesin baru siap: coba lagi walau tadi gagal
+    ttsEngine = engine;
+  } catch { /* server belum siap: tetap suara browser */ }
+}
 let audioCtx = null, ttsAbort = null, ttsSources = [];
 const ttsCache = new Map();    // gaya|mood|teks -> potongan audio; "Putar ulang" tidak memanggil server lagi
 
@@ -575,7 +589,7 @@ function speakSentences(sentences, token, useChosenVoice, hooks) {
 }
 
 // hooks.onStart: dipanggil saat suara benar-benar mulai (untuk info kecepatan)
-// Urutan: suara Gemini dari server; bila gagal (tanpa key, jaringan, kuota) -> suara browser.
+// Urutan: suara server (lokal/Gemini); bila gagal (mesin mati, jaringan, kuota) -> suara browser.
 function speak(text, hooks = {}) {
   stopSpeaking();
   const token = speakToken;
@@ -586,18 +600,23 @@ function speak(text, hooks = {}) {
     onStart: () => { setActivity("speaking"); hooks.onStart?.(); },
     onEnd: () => setActivity("idle"),
   };
-  // Kuota gratis Gemini hanya 10 suara/hari: dipakai untuk giliran yang emosinya penting
-  // (menegur, mengoreksi, memuji). Pembuka, balasan netral, dan rekap memakai suara browser.
+  // Suara lokal (Chatterbox) tanpa kuota: SEMUA balasan di setiap ekspresi (netral, senang, marah, koreksi),
+  // termasuk pembuka dan rekap. Gemini (10 suara/hari) hanya untuk giliran yang emosinya penting.
   const emosional = ["marah", "koreksi", "senang"].includes(hooks.mood);
-  if (!serverTts || !emosional) { speakBrowser(sentences, wrapped, token); return; }
+  const pakaiServer = serverTts && (ttsEngine === "lokal" || (ttsEngine === "gemini" && emosional));
+  if (!ttsEngine) refreshTtsEngine();   // server suara mungkin baru dinyalakan: berlaku untuk balasan berikutnya
+  if (!pakaiServer) { speakBrowser(sentences, wrapped, token); return; }
   speakServer(sentences.join(" "), wrapped, token).catch((err) => {
     if (err.name === "AbortError" || token !== speakToken) return;   // dibatalkan sengaja
-    if (err.status === 503) serverTts = false;                        // server tanpa key: jangan coba lagi
+    if (err.status === 503) {                                         // mesin suara mati: jangan coba lagi sampai dicek ulang
+      serverTts = false; ttsEngine = null;
+      liveText("Server suara tutor belum jalan. Sementara memakai suara browser.", "warn");
+    }
     if (err.status === 429) {                                         // kuota Gemini habis: jangan coba lagi sampai halaman dimuat ulang
       serverTts = false;
       liveText("Kuota suara Gemini hari ini habis. Sementara tutor memakai suara browser.", "warn");
     }
-    console.warn("Suara Gemini gagal, pakai suara browser:", err.message);
+    console.warn("Suara server gagal, pakai suara browser:", err.message);
     speakBrowser(sentences, wrapped, token);
   });
 }
@@ -1085,5 +1104,6 @@ async function wakeServer() {
 
 const saved = load("username", null);
 wakeServer().then(() => {
+  refreshTtsEngine();
   if (saved) login(saved).catch(() => show("login")); else show("login");
 });

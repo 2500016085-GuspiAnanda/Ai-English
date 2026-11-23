@@ -229,23 +229,24 @@ def end_session(request, session_id: int, body: UserIn):
 
 @api("POST", TtsIn)
 def speech(request, body: TtsIn):
-    """Suara tutor dari Gemini TTS, dialirkan sepotong demi sepotong (PCM 16-bit mono 24 kHz).
+    """Suara tutor dari server (Chatterbox lokal atau Gemini TTS), dialirkan sepotong demi sepotong
+    (PCM 16-bit mono 24 kHz).
 
-    Potongan pertama diambil DULU sebelum response dikirim: kalau Gemini gagal, browser menerima status
+    Potongan pertama diambil DULU sebelum response dikirim: kalau mesin suara gagal, browser menerima status
     error yang jelas (lalu memakai suara browser sebagai cadangan), bukan audio kosong berstatus 200.
 
-    Pembatasan: kuota Gemini terbatas, jadi suara hanya dilayani untuk sesi milik pelajar ini yang dibuat
-    dalam TTS_SESSION_WINDOW terakhir (masih cukup untuk "Putar ulang" sesudah sesi selesai).
+    Pembatasan: suara hanya dilayani untuk sesi milik pelajar ini yang dibuat dalam TTS_SESSION_WINDOW terakhir
+    (masih cukup untuk "Putar ulang" sesudah sesi selesai), supaya kuota/GPU tidak dipakai orang lain.
     """
     if not tts.available():
-        raise ApiError(503, "suara Gemini belum aktif: GEMINI_API_KEY belum diisi")
+        raise ApiError(503, "suara server belum aktif: isi LOCAL_TTS_URL atau GEMINI_API_KEY")
     sesi = db.get_session_owner(body.session_id)
     if sesi is None:
         raise ApiError(404, "sesi tidak ditemukan")
     if sesi["user_id"] != body.user_id:
         raise ApiError(403, "sesi ini milik pengguna lain")
     if sesi["created_at"] < timezone.now() - TTS_SESSION_WINDOW:
-        raise ApiError(403, "sesi sudah terlalu lama; suara Gemini hanya untuk sesi yang baru berjalan")
+        raise ApiError(403, "sesi sudah terlalu lama; suara server hanya untuk sesi yang baru berjalan")
     chunks = tts.stream_speech(body.text, body.mood, body.persona)
     try:
         first = next(chunks)
@@ -253,13 +254,28 @@ def speech(request, body: TtsIn):
         raise ApiError(502, "layanan suara tidak mengembalikan audio")
     except tts.QuotaExceeded:
         raise ApiError(429, "kuota suara Gemini habis; sementara memakai suara browser")
+    except tts.Unavailable as e:
+        raise ApiError(503, f"{e}; jalankan jalankan_suara.cmd")
     except Exception:
-        log.exception("Gemini TTS gagal")
+        log.exception("TTS gagal")
         raise ApiError(502, "layanan suara sedang bermasalah")
     response = StreamingHttpResponse(itertools.chain([first], chunks),
                                      content_type=f"audio/L16; rate={tts.SAMPLE_RATE}; channels=1")
     response["Cache-Control"] = "no-store"
     return response
+
+
+@api("GET")
+def speech_info(request):
+    """Mesin suara yang aktif, dibaca frontend sekali saat halaman dibuka:
+    - "lokal": tanpa kuota -> SEMUA balasan tutor dibacakan suara server, di setiap ekspresi
+    - "gemini": kuota 10/hari -> hanya giliran emosional (marah/koreksi/senang)
+    - null: suara browser saja (termasuk saat server suara lokal belum dinyalakan)
+    """
+    engine = tts.engine()
+    if engine == "lokal" and not tts.local_ready():
+        engine = None
+    return {"engine": engine}
 
 
 @api("GET")

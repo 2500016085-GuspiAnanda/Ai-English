@@ -23,11 +23,14 @@ panel admin); versi awal memakai FastAPI + SQL manual, lalu dimigrasi bertahap t
 - **Pelacakan pola**: sebuah pola (mis. `simple past`) dianggap dikuasai setelah 3 sesi berturut-turut tanpa salah.
 - **Mode suara**: tahan tombol (atau spasi) untuk bicara, lepas untuk mengirim. Speech-to-text memakai Web Speech API
   bawaan browser.
-- **Suara tutor yang berekspresi** ([tts.py](tts.py)): balasan dibacakan **Gemini TTS** dengan logat Indonesia dan
-  intonasi sesuai situasi: kesal saat mentor galak menegur, hangat saat mentor lembut mengoreksi, ceria saat kamu benar.
-  Arahan gaya dikirim sebagai catatan sutradara, dan audio dialirkan sehingga tutor mulai bicara ±1 detik kemudian.
-  Kuota gratis Gemini hanya 10 suara/hari, jadi Gemini dipakai untuk giliran yang emosinya penting; balasan lain,
-  dan semua balasan setelah kuota habis, memakai suara browser.
+- **Suara tutor yang berekspresi** ([tts.py](tts.py)): intonasi sesuai situasi: kesal saat mentor galak menegur,
+  hangat saat mentor lembut mengoreksi, ceria saat kamu benar. Ada dua mesin (lihat [Suara tutor](#suara-tutor-dua-mesin)):
+  - **Kloning suara di laptop**: Chatterbox meniru suara pembuat aplikasi dari rekaman 5 detik, berjalan di GPU
+    sendiri tanpa kuota, dan membacakan **semua** balasan.
+  - **Online**: Gemini TTS dengan catatan sutradara. Kuota gratisnya 10 suara/hari, jadi hanya dipakai untuk giliran
+    yang emosinya penting; balasan lain, dan semua balasan setelah kuota habis, memakai suara browser.
+
+  Audio dialirkan, jadi tutor mulai bicara 1–2 detik kemudian.
 - **Wajah tutor berekspresi**: marah 🔥 saat kamu salah, senang saat benar. Ekspresi **tidak ditebak dari
   teks**, melainkan diambil dari keputusan agen sendiri: giliran dengan `save_mistake` berarti marah.
 - **Panel "Yang diingat tentang kamu"**: menampilkan memori jangka panjang agen (pola, streak, kesalahan terakhir).
@@ -59,6 +62,7 @@ flowchart LR
     API --> UI --> TTS
     API --> PL & AG
     API --> VOX <--> GM[(Gemini TTS)]
+    VOX <-.->|hanya di laptop| LK[(suara_lokal.py<br/>Chatterbox, GPU)]
     CLI --> PL & AG
     PL --> LLM
     AG --> LLM
@@ -192,6 +196,41 @@ Database lama yang dibuat dari `schema.sql` (sebelum Django) cukup diserahkan se
 
 Input suara hanya berjalan di **Google Chrome** atau **Microsoft Edge**, dan hanya di `localhost` atau HTTPS.
 
+## Suara tutor: dua mesin
+
+`tts.py` memilih mesin secara otomatis, dan frontend menanyakannya lewat `GET /api/tts/info`:
+
+| Mesin | Kapan aktif | Suara | Dipakai untuk |
+|---|---|---|---|
+| `lokal` | `LOCAL_TTS_URL` diisi **dan** `suara_lokal.py` sudah siap | Kloning suara dari satu rekaman (Chatterbox Multilingual) | Semua balasan, tanpa kuota |
+| `gemini` | `GEMINI_API_KEY` diisi | Suara bawaan Gemini (Bodi/Fola) dengan catatan sutradara | Hanya giliran marah/koreksi/senang (10 suara/hari) |
+| browser | Tidak ada mesin, mesin mati, atau kuota habis | `speechSynthesis` bawaan browser | Cadangan, supaya tutor selalu bersuara |
+
+Kedua mesin server mengeluarkan format yang sama (PCM 16-bit mono 24 kHz, dialirkan per potongan), jadi frontend
+cukup punya satu pemutar.
+
+**Menjalankan kloning suara di laptop.** Chatterbox butuh PyTorch + GPU NVIDIA dan Python 3.11, sedangkan aplikasi
+memakai Python 3.14. Karena itu ia dijalankan sebagai server kecil terpisah ([suara_lokal.py](suara_lokal.py),
+`127.0.0.1:8765`) dengan Python milik venv Chatterbox, dan Django memanggilnya lewat HTTP.
+
+```bash
+# .env
+LOCAL_TTS_URL=http://127.0.0.1:8765
+CHATTERBOX_VOICE=D:/folder/rekaman_suara.wav    # 5–15 detik, ruangan sunyi, satu pembicara
+CHATTERBOX_LANG=ms                              # Melayu: belum ada bahasa Indonesia, Melayu yang paling dekat
+
+jalankan_suara.cmd                              # terminal 1: server suara (memuat model ±10 detik)
+uv run python manage.py runserver               # terminal 2: aplikasi
+```
+
+Server suara boleh dinyalakan belakangan: frontend mengecek ulang `/api/tts/info` dan langsung beralih ke suara
+kloning. Bila server suara mati di tengah sesi, `/api/tts` menjawab 503 dan browser kembali ke suara cadangan.
+
+**Kenapa kloning suara tidak ada di versi online.** Render gratis tidak punya GPU dan RAM-nya hanya 512 MB, sedangkan
+Chatterbox di CPU terlalu lambat untuk percakapan. Opsi lain (GPU sewaan atau layanan kloning suara berbayar) sengaja
+tidak dipakai agar proyek tetap gratis. Hasilnya: versi online memakai Gemini lalu suara browser, dan kloning suara
+diperlihatkan lewat video demo.
+
 ## Deploy (gratis): Netlify + Render + Neon
 
 ```
@@ -219,7 +258,7 @@ pesan "server sedang bangun".
 ## Tes
 
 ```bash
-uv run pytest                                  # 77 tes, ~3 detik, tanpa memanggil DeepSeek/Gemini
+uv run pytest                                  # 79 tes, ~3 detik, tanpa memanggil DeepSeek/Gemini/Chatterbox
 RUN_LIVE=1 uv run pytest tests/test_live.py    # tes perilaku model ke DeepSeek sungguhan (berbayar)
 ```
 
@@ -227,7 +266,7 @@ RUN_LIVE=1 uv run pytest tests/test_live.py    # tes perilaku model ke DeepSeek 
 |---|---|
 | `test_unit.py` | Logika murni: penilaian tes, validasi argumen tool, mood, planner, susunan prompt dan naskah TTS |
 | `test_db.py` | Fungsi ORM di `db.py` ke PostgreSQL: progres pola, streak sampai "dikuasai", constraint, cascade |
-| `test_api.py` | Semua endpoint (lewat test client Django) dan loop agen penuh dengan **LLM tiruan** berjawaban terskrip, sehingga alur tool call → DB → mood → koreksi diuji secara deterministik; termasuk suara (Gemini tiruan), kuota habis, dan pembatasan sesi |
+| `test_api.py` | Semua endpoint (lewat test client Django) dan loop agen penuh dengan **LLM tiruan** berjawaban terskrip, sehingga alur tool call → DB → mood → koreksi diuji secara deterministik; termasuk suara (mesin tiruan), kuota habis, server suara lokal mati, pemilihan mesin, dan pembatasan sesi |
 | `test_admin.py` | Panel admin: wajib login, setiap halaman daftar dan form terbuka |
 | `test_live.py` | Perilaku DeepSeek sendiri: model tetap memanggil `save_mistake` di kedua gaya mentor. Menjaga regresi nyata saat sebuah instruksi prompt pernah membuat model berhenti mencatat kesalahan |
 
@@ -241,7 +280,8 @@ tools.py         4 tool: skema Pydantic + eksekutor
 planner.py       perencana sesi (1 panggilan LLM, JSON mode, rencana cadangan deterministik)
 placement.py     tes penempatan 5 soal, dinilai kode
 llm.py           call_llm(): satu pintu ke DeepSeek
-tts.py           suara tutor: Gemini TTS dengan catatan sutradara per mood & gaya mentor
+tts.py           suara tutor: pilih mesin (lokal / Gemini), catatan sutradara per mood & gaya mentor
+suara_lokal.py   server suara kloning (Chatterbox, GPU) untuk laptop; dijalankan lewat jalankan_suara.cmd
 db.py            satu pintu akses data (ORM Django)
 main.py          antarmuka CLI
 manage.py        perintah Django (runserver, migrate, createsuperuser, ...)
@@ -255,7 +295,7 @@ render.yaml      deploy backend Django ke Render (gunicorn + WhiteNoise)
 seed.sql         kurikulum pemula (kini juga diisi otomatis oleh data migration 0002)
 schema.sql       skema awal (referensi; skema kini dikelola migration Django)
 spike_m1.py      uji awal tool calling DeepSeek
-tests/           77 tes pytest (unit, database, API + loop agen dengan LLM tiruan, admin) + tes live
+tests/           79 tes pytest (unit, database, API + loop agen dengan LLM tiruan, admin) + tes live
 ```
 
 ## Keputusan desain dan batasan
@@ -272,8 +312,10 @@ tests/           77 tes pytest (unit, database, API + loop agen dengan LLM tirua
 - **Kunci sesi di database** (`sessions.busy_until`): dua pesan yang dikirim bersamaan ke satu sesi tidak saling
   menimpa; pesan kedua ditolak dengan 409. Kunci punya batas waktu, jadi lepas sendiri bila server mati di tengah proses.
 - **Login hanya username** (tanpa password) sesuai cakupan MVP. Batas 3 sesi per hari (dihitung dalam WIB) per pengguna.
-- **Suara Gemini dibatasi**: `/api/tts` hanya melayani pemilik sesi yang dibuat dalam 6 jam terakhir, agar kuota tidak
-  dipakai pihak lain. Bila Gemini gagal atau kuota habis, browser otomatis memakai suara bawaannya.
+- **Suara server dibatasi**: `/api/tts` hanya melayani pemilik sesi yang dibuat dalam 6 jam terakhir, agar kuota atau GPU tidak
+  dipakai pihak lain. Bila mesin suara gagal, mati, atau kuotanya habis, browser otomatis memakai suara bawaannya.
+- **Kloning suara hanya lokal**: mesin kloning butuh GPU, jadi dipisah sebagai server HTTP kecil yang hanya didengar
+  di `127.0.0.1`. Django tidak perlu memasang PyTorch, dan versi online tetap jalan tanpa GPU.
 - **Privasi suara**: di Chrome, audio mikrofon diproses oleh layanan Google; di Edge oleh layanan Microsoft.
 - Tidak ada penilaian pelafalan; yang ditampilkan adalah transkrip hasil speech-to-text.
 
@@ -285,4 +327,5 @@ tests/           77 tes pytest (unit, database, API + loop agen dengan LLM tirua
 - [x] M4 FastAPI + halaman web
 - [x] M5 Suara (Web Speech API)
 - [x] Migrasi backend ke Django (ORM, migrations, panel admin) + suara tutor Gemini TTS
+- [x] Suara tutor kloning (Chatterbox lokal di GPU), dengan Gemini dan suara browser sebagai cadangan
 - [ ] M6 Deploy gratis (Netlify + Render + Neon) + uji coba dengan teman sekelas
