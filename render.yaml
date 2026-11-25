@@ -34,5 +34,7 @@ services:
         value: deepseek-v4-flash
       - key: GEMINI_API_KEY                 # opsional: suara tutor berekspresi
         sync: false
+      - key: MAX_SESSIONS_GLOBAL_PER_DAY    # batas sesi seluruh aplikasi per hari: melindungi saldo DeepSeek
+        value: "60"
       - key: FRONTEND_ORIGINS               # URL situs Netlify, mis. https://ai-english-tutor.netlify.app
         sync: false

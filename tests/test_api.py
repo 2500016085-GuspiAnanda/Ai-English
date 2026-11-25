@@ -196,8 +196,11 @@ def test_kunci_kedaluwarsa_tidak_membuat_sesi_macet(client, bersihkan, fake_llm)
 
 def test_sesi_orang_lain_403_dan_sesi_hilang_404(client, bersihkan, fake_llm):
     uid = login(client, "api_owner")
+    lain = login(client, "api_intruder")
     s = start(client, uid, fake_llm)
-    assert say(client, uid + 999, s["session_id"], "hi").status_code == 403
+    assert say(client, lain, s["session_id"], "hi").status_code == 403          # token sendiri, sesi orang lain
+    mengaku = {"user_id": uid, "text": "hi"}                                    # token sendiri, mengaku pemilik
+    assert client.post(f"/api/sessions/{s['session_id']}/messages", json=mengaku, token=client.tokens[lain]).status_code == 403
     assert say(client, uid, 987654, "hi").status_code == 404
 
 
@@ -216,12 +219,56 @@ def test_pesan_kosong_atau_terlalu_panjang_ditolak(client, bersihkan, fake_llm):
     assert say(client, uid, s["session_id"], "a" * 1001).status_code == 422
 
 
+def test_login_memberi_token_dan_api_pelajar_wajib_token(client, bersihkan):
+    """Audit keamanan run-1: tanpa token, siapa pun bisa mengaku pelajar mana pun cukup dengan user_id."""
+    r = client.post("/api/login", json={"username": PREFIX + "api_token"}).json()
+    uid = r["id"]
+    assert r["token"]
+    assert client.get(f"/api/users/{uid}/memory", token=None).status_code == 401
+    assert client.post("/api/persona", json={"user_id": uid, "persona": "lembut"}, token=None).status_code == 401
+    assert client.post("/api/sessions", json={"user_id": uid}, token=None).status_code == 401
+    assert client.post("/api/persona", json={"user_id": uid, "persona": "lembut"}, token="palsu").status_code == 401
+    assert client.post("/api/persona", json={"user_id": uid, "persona": "lembut"}, token=r["token"] + "x").status_code == 401
+    assert db.get_user(uid)["persona_default"] is None                         # tidak ada yang berubah
+    assert client.get(f"/api/users/{uid}/memory").status_code == 200             # dengan token sendiri: boleh
+
+
+def test_token_pelajar_lain_tidak_bisa_membaca_atau_mengubah_data(client, bersihkan, fake_llm):
+    korban = login(client, "api_korban")
+    penyerang = login(client, "api_penyerang")
+    t = client.tokens[penyerang]
+    assert client.get(f"/api/users/{korban}/memory", token=t).status_code == 403
+    assert client.post("/api/persona", json={"user_id": korban, "persona": "lembut"}, token=t).status_code == 403
+    assert client.post("/api/sessions", json={"user_id": korban}, token=t).status_code == 403
+    assert db.get_user(korban)["persona_default"] is None
+    assert db.count_sessions_today(korban) == 0                                  # jatah korban tidak terpakai
+    assert fake_llm.calls == []                                                  # LLM tidak dipanggil
+
+
+def test_token_kedaluwarsa_ditolak(client, monkeypatch, bersihkan):
+    from datetime import timedelta
+    uid = login(client, "api_expired", placement=False)
+    monkeypatch.setattr("tutor.views.TOKEN_MAX_AGE", timedelta(seconds=-1))
+    r = client.get(f"/api/users/{uid}/memory")
+    assert r.status_code == 401 and "kedaluwarsa" in r.json()["detail"]
+
+
+def test_batas_sesi_global_per_hari_sebelum_llm_dipanggil(client, monkeypatch, bersihkan, fake_llm):
+    """Audit keamanan run-1: username baru tanpa batas tidak boleh menguras saldo API LLM."""
+    uid = login(client, "api_global")
+    monkeypatch.setattr("tutor.views.MAX_SESSIONS_GLOBAL_PER_DAY", db.count_all_sessions_today())
+    r = client.post("/api/sessions", json={"user_id": uid})
+    assert r.status_code == 429 and "aplikasi" in r.json()["detail"]
+    assert fake_llm.calls == []
+
+
 # --- Suara tutor (Gemini TTS, ditiru agar tes gratis) -------------------------------------
 
 @pytest.fixture
-def sesi_tts(bersihkan):
+def sesi_tts(client, bersihkan):
     """Pelajar + sesi miliknya: /api/tts hanya melayani pemilik sesi yang masih baru."""
     uid = db.get_or_create_user(PREFIX + "tts")["id"]
+    client.remember(uid)
     return {"user_id": uid, "session_id": db.create_session(uid, None, "interview magang", [])}
 
 
@@ -273,8 +320,8 @@ def test_tts_hanya_untuk_pemilik_sesi_yang_masih_baru(client, monkeypatch, sesi_
     """Kuota Gemini terbatas: orang lain, sesi tak dikenal, atau sesi lama tidak boleh memakainya."""
     monkeypatch.setattr("tts.available", lambda: True)
     monkeypatch.setattr("tts.stream_speech", lambda text, mood, persona: iter([b"\x00\x00"]))
-    lain = {**sesi_tts, "user_id": sesi_tts["user_id"] + 999}
-    assert client.post("/api/tts", json={"text": "Hi", **lain}).status_code == 403
+    lain = {**sesi_tts, "user_id": sesi_tts["user_id"] + 999}   # mengaku pelajar lain dengan token sendiri
+    assert client.post("/api/tts", json={"text": "Hi", **lain}, token=client.tokens[sesi_tts["user_id"]]).status_code == 403
     assert client.post("/api/tts", json={"text": "Hi", **sesi_tts, "session_id": 987654}).status_code == 404
     assert client.post("/api/tts", json={"text": "Hi"}).status_code == 422          # tanpa sesi sama sekali
     Sesi.objects.filter(pk=sesi_tts["session_id"]).update(created_at=Now() - timedelta(hours=7))

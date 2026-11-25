@@ -258,7 +258,7 @@ pesan "server sedang bangun".
 ## Tes
 
 ```bash
-uv run pytest                                  # 79 tes, ~3 detik, tanpa memanggil DeepSeek/Gemini/Chatterbox
+uv run pytest                                  # 83 tes, ~3 detik, tanpa memanggil DeepSeek/Gemini/Chatterbox
 RUN_LIVE=1 uv run pytest tests/test_live.py    # tes perilaku model ke DeepSeek sungguhan (berbayar)
 ```
 
@@ -295,7 +295,7 @@ render.yaml      deploy backend Django ke Render (gunicorn + WhiteNoise)
 seed.sql         kurikulum pemula (kini juga diisi otomatis oleh data migration 0002)
 schema.sql       skema awal (referensi; skema kini dikelola migration Django)
 spike_m1.py      uji awal tool calling DeepSeek
-tests/           79 tes pytest (unit, database, API + loop agen dengan LLM tiruan, admin) + tes live
+tests/           83 tes pytest (unit, database, API + loop agen dengan LLM tiruan, admin) + tes live
 ```
 
 ## Keputusan desain dan batasan
@@ -312,6 +312,11 @@ tests/           79 tes pytest (unit, database, API + loop agen dengan LLM tirua
 - **Kunci sesi di database** (`sessions.busy_until`): dua pesan yang dikirim bersamaan ke satu sesi tidak saling
   menimpa; pesan kedua ditolak dengan 409. Kunci punya batas waktu, jadi lepas sendiri bila server mati di tengah proses.
 - **Login hanya username** (tanpa password) sesuai cakupan MVP. Batas 3 sesi per hari (dihitung dalam WIB) per pengguna.
+- **Token masuk**: `/api/login` memberi token bertanda tangan (`django.core.signing`, berlaku 30 hari) yang dikirim
+  browser di header `Authorization`. Semua endpoint pelajar mewajibkannya dan menolak `user_id` yang bukan milik token
+  (401/403), jadi pelajar tidak bisa membaca atau memakai data dan sesi pelajar lain dengan mengganti angka id.
+- **Batas sesi global** (`MAX_SESSIONS_GLOBAL_PER_DAY`, bawaan 60): username baru bisa dibuat tanpa batas, jadi batas
+  per pengguna saja tidak melindungi saldo API LLM. Batas ini dicek sebelum LLM dipanggil.
 - **Suara server dibatasi**: `/api/tts` hanya melayani pemilik sesi yang dibuat dalam 6 jam terakhir, agar kuota atau GPU tidak
   dipakai pihak lain. Bila mesin suara gagal, mati, atau kuotanya habis, browser otomatis memakai suara bawaannya.
 - **Kloning suara hanya lokal**: mesin kloning butuh GPU, jadi dipisah sebagai server HTTP kecil yang hanya didengar

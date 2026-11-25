@@ -55,10 +55,18 @@ def set_placement(user_id: int, level: str) -> None:
     Pelajar.objects.filter(pk=user_id).update(level=level, sudah_tes=True)
 
 
-def count_sessions_today(user_id: int) -> int:
+def _awal_hari_ini():
     # "Hari ini" dalam WIB (TIME_ZONE di settings), mulai pukul 00.00.
-    awal_hari = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
-    return Sesi.objects.filter(user_id=user_id, created_at__gte=awal_hari).count()
+    return timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def count_sessions_today(user_id: int) -> int:
+    return Sesi.objects.filter(user_id=user_id, created_at__gte=_awal_hari_ini()).count()
+
+
+def count_all_sessions_today() -> int:
+    """Jumlah sesi semua pelajar hari ini: dasar batas global agar saldo API LLM tidak terkuras."""
+    return Sesi.objects.filter(created_at__gte=_awal_hari_ini()).count()
 
 
 # --- kurikulum & sesi ----------------------------------------------------

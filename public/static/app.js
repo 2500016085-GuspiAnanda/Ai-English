@@ -33,10 +33,16 @@ function notice(id, text) { $(id).innerHTML = text ? `${ICON.warn}<span>${escape
 // =====================================================================
 const API_BASE = (window.API_BASE || "").replace(/\/+$/, "");
 
+// Token masuk dari /api/login: bukti ke server bahwa permintaan ini benar dari pelajar yang sedang masuk.
+// Hanya disimpan di memori halaman; saat halaman dibuka lagi, login ulang otomatis memberi token baru.
+function authHeaders() {
+  return state.user?.token ? { Authorization: `Bearer ${state.user.token}` } : {};
+}
+
 async function api(path, body) {
-  const options = body === undefined ? {} : {
+  const options = body === undefined ? { headers: authHeaders() } : {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify(body),
   };
   const res = await fetch(API_BASE + path, options);
@@ -533,7 +539,7 @@ async function speakServer(text, hooks, token) {
 
   ttsAbort = new AbortController();
   const res = await fetch(API_BASE + "/api/tts", {
-    method: "POST", headers: { "Content-Type": "application/json" }, signal: ttsAbort.signal,
+    method: "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, signal: ttsAbort.signal,
     body: JSON.stringify({ text, mood: hooks.mood || "netral", persona: hooks.persona || "galak",
                            user_id: state.user?.id, session_id: state.sessionId }),
   });

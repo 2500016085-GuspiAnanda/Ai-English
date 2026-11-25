@@ -5,6 +5,7 @@ buatan tes diberi awalan "pytest_" dan dihapus otomatis setelah tes selesai.
 """
 
 import json
+import re
 from types import SimpleNamespace as NS
 
 import pytest
@@ -15,21 +16,44 @@ from tutor.models import Pelajar
 PREFIX = "pytest_"
 
 
+AUTO = object()   # token = token milik user_id di request (bila pernah login lewat klien ini)
+
+
 class JsonClient:
     """Pembungkus django.test.Client agar tes memanggil API seperti sebelumnya: client.post(url, json={...}).
 
     Request diproses lengkap oleh Django (urls -> view -> database) tanpa menyalakan server sungguhan.
+    Token dari /api/login disimpan dan dikirim otomatis seperti browser, sehingga tes alur tetap ringkas.
+    Tes keamanan memberi token=None (tanpa token) atau token pelajar lain secara eksplisit.
     """
 
     def __init__(self):
         from django.test import Client
         self._client = Client(HTTP_HOST="localhost")   # host harus ada di ALLOWED_HOSTS
+        self.tokens: dict[int, str] = {}
 
-    def get(self, url):
-        return self._client.get(url)
+    def remember(self, user_id: int) -> str:
+        """Token untuk pelajar yang dibuat langsung lewat db (tanpa /api/login)."""
+        from tutor.views import make_token
+        self.tokens[user_id] = make_token(user_id)
+        return self.tokens[user_id]
 
-    def post(self, url, json=None):
-        return self._client.post(url, data={} if json is None else json, content_type="application/json")
+    def _auth(self, token, user_id) -> dict:
+        if token is AUTO:
+            token = self.tokens.get(user_id)
+        return {"HTTP_AUTHORIZATION": f"Bearer {token}"} if token else {}
+
+    def get(self, url, token=AUTO):
+        m = re.search(r"/api/users/(\d+)/", url)
+        return self._client.get(url, **self._auth(token, int(m.group(1)) if m else None))
+
+    def post(self, url, json=None, token=AUTO):
+        user_id = json.get("user_id") if isinstance(json, dict) else None
+        r = self._client.post(url, data={} if json is None else json, content_type="application/json",
+                              **self._auth(token, user_id))
+        if url == "/api/login" and r.status_code == 200:
+            self.tokens[r.json()["id"]] = r.json()["token"]
+        return r
 
 
 @pytest.fixture(scope="module")

@@ -9,11 +9,13 @@ karena di serverless request berikutnya bisa ditangani instance yang berbeda.
 
 import itertools
 import logging
+import os
 import time
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
 
+from django.core import signing
 from django.http import FileResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -35,6 +37,30 @@ log = logging.getLogger(__name__)
 TTS_SESSION_WINDOW = timedelta(hours=6)
 PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"   # index.html + static/
 
+# Token masuk: bukti bahwa pemanggil adalah pelajar tertentu. Dibuat saat /api/login, ditandatangani dengan
+# SECRET_KEY (django.core.signing), jadi tidak bisa dipalsukan dan tidak perlu disimpan di database.
+TOKEN_SALT = "tutor.pelajar"
+TOKEN_MAX_AGE = timedelta(days=30)
+
+# Batas sesi untuk SELURUH aplikasi per hari (WIB). Batas per pelajar saja tidak cukup karena username baru
+# bisa dibuat tanpa batas, padahal setiap sesi memakai saldo API LLM pemilik aplikasi.
+MAX_SESSIONS_GLOBAL_PER_DAY = int(os.environ.get("MAX_SESSIONS_GLOBAL_PER_DAY", "60"))
+
+
+def make_token(user_id: int) -> str:
+    return signing.dumps({"uid": user_id}, salt=TOKEN_SALT)
+
+
+def _token_user_id(request) -> int:
+    """user_id dari header 'Authorization: Bearer <token>'; token hilang/rusak/kedaluwarsa -> 401."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        raise ApiError(401, "belum masuk: token tidak ada")
+    try:
+        return int(signing.loads(header[7:], salt=TOKEN_SALT, max_age=TOKEN_MAX_AGE)["uid"])
+    except (signing.BadSignature, KeyError, TypeError, ValueError):   # SignatureExpired turunan BadSignature
+        raise ApiError(401, "token masuk tidak valid atau kedaluwarsa, silakan masuk lagi")
+
 
 class ApiError(Exception):
     """Pengganti HTTPException FastAPI: raise ApiError(404, "...") -> {"detail": "..."} berstatus 404."""
@@ -44,16 +70,19 @@ class ApiError(Exception):
         self.status, self.detail = status, detail
 
 
-def api(method: str, schema=None):
+def api(method: str, schema=None, auth: bool = False):
     """Decorator untuk semua endpoint JSON. Mengerjakan yang dulu otomatis di FastAPI:
 
     1. tolak metode HTTP yang salah (405);
     2. baca body JSON dan validasi dengan model Pydantic `schema` (gagal -> 422, bentuk sama dengan FastAPI);
-    3. ubah ApiError dan error layanan LLM jadi JSON berstatus yang sesuai;
-    4. ubah nilai kembalian (dict/list) jadi JsonResponse; response yang sudah jadi (mis. audio) diteruskan apa adanya.
+    3. auth=True: wajib token masuk (401), dan user_id di body/URL harus milik token itu (403).
+       Tanpa ini siapa pun bisa mengaku sebagai pelajar lain cukup dengan mengganti angka user_id;
+    4. ubah ApiError dan error layanan LLM jadi JSON berstatus yang sesuai;
+    5. ubah nilai kembalian (dict/list) jadi JsonResponse; response yang sudah jadi (mis. audio) diteruskan apa adanya.
 
     csrf_exempt: perlindungan CSRF Django ditujukan untuk login berbasis cookie. API ini tidak memakai
-    cookie (pengguna dikenali dari user_id di body), jadi pemeriksaan token CSRF dimatikan di sini.
+    cookie (token dikirim di header Authorization, yang tidak ikut otomatis seperti cookie), jadi
+    pemeriksaan token CSRF dimatikan di sini.
     """
     def decorator(fn):
         @wraps(fn)
@@ -67,6 +96,11 @@ def api(method: str, schema=None):
                     except ValidationError as e:
                         errors = [{"loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors()]
                         return JsonResponse({"detail": errors}, status=422)
+                if auth:
+                    uid = _token_user_id(request)
+                    claimed = [getattr(kwargs.get("body"), "user_id", None), kwargs.get("user_id")]
+                    if any(c is not None and c != uid for c in claimed):
+                        raise ApiError(403, "token ini bukan milik pengguna tersebut")
                 result = fn(request, *args, **kwargs)
                 if isinstance(result, HttpResponseBase):
                     return result
@@ -155,7 +189,8 @@ def home(request):
 def login(request, body: LoginIn):
     user = db.get_or_create_user(body.username.lower())
     used = db.count_sessions_today(user["id"])
-    return {**user, "sesi_hari_ini": used, "batas_sesi": MAX_SESSIONS_PER_DAY}
+    # token: dikirim browser di header Authorization pada setiap panggilan berikutnya (lihat api()).
+    return {**user, "token": make_token(user["id"]), "sesi_hari_ini": used, "batas_sesi": MAX_SESSIONS_PER_DAY}
 
 
 @api("GET")
@@ -164,7 +199,7 @@ def placement_questions(request):
     return [{"no": i, "soal": q["soal"], "opsi": dict(zip(LETTERS, q["opsi"]))} for i, q in enumerate(QUESTIONS, 1)]
 
 
-@api("POST", PlacementIn)
+@api("POST", PlacementIn, auth=True)
 def placement(request, body: PlacementIn):
     user = _user_or_404(body.user_id)
     if user["sudah_tes"]:
@@ -174,7 +209,7 @@ def placement(request, body: PlacementIn):
     return {"skor": score, "level": level}
 
 
-@api("POST", PersonaIn)
+@api("POST", PersonaIn, auth=True)
 def set_persona(request, body: PersonaIn):
     """Simpan gaya mentor pilihan pengguna; berlaku mulai sesi berikutnya."""
     _user_or_404(body.user_id)
@@ -182,13 +217,15 @@ def set_persona(request, body: PersonaIn):
     return {"persona": body.persona}
 
 
-@api("POST", UserIn)
+@api("POST", UserIn, auth=True)
 def start_session(request, body: UserIn):
     user = _user_or_404(body.user_id)
     if not user["sudah_tes"]:
         raise ApiError(409, "ikuti tes penempatan terlebih dahulu")
     if db.count_sessions_today(user["id"]) >= MAX_SESSIONS_PER_DAY:
         raise ApiError(429, f"batas {MAX_SESSIONS_PER_DAY} sesi per hari sudah tercapai")
+    if db.count_all_sessions_today() >= MAX_SESSIONS_GLOBAL_PER_DAY:   # dicek sebelum LLM dipanggil
+        raise ApiError(429, "kuota sesi aplikasi hari ini sudah habis, coba lagi besok")
 
     plan, topic, progress, errors = plan_session(user)
     if user["level"] == "pemula" and topic is None:
@@ -215,19 +252,19 @@ def start_session(request, body: UserIn):
     }
 
 
-@api("POST", MessageIn)
+@api("POST", MessageIn, auth=True)
 def send_message(request, session_id: int, body: MessageIn):
     state, reply, server_ms = _run(session_id, body.user_id, send_user_message, body.text)
     return _chat_response(state, reply, server_ms, user_turn=True)
 
 
-@api("POST", UserIn)
+@api("POST", UserIn, auth=True)
 def end_session(request, session_id: int, body: UserIn):
     state, reply, server_ms = _run(session_id, body.user_id, finish_chat)
     return _chat_response(state, reply, server_ms)
 
 
-@api("POST", TtsIn)
+@api("POST", TtsIn, auth=True)
 def speech(request, body: TtsIn):
     """Suara tutor dari server (Chatterbox lokal atau Gemini TTS), dialirkan sepotong demi sepotong
     (PCM 16-bit mono 24 kHz).
@@ -278,7 +315,7 @@ def speech_info(request):
     return {"engine": engine}
 
 
-@api("GET")
+@api("GET", auth=True)
 def memory(request, user_id: int):
     """Isi panel 'Catatan tutor': memori jangka panjang agen yang tersimpan di database."""
     _user_or_404(user_id)
