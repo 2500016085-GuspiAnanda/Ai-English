@@ -19,3 +19,4 @@ staticfiles/
 
 # Python unduhan uv saat build di Render
 .uv-python/
+.env.example
