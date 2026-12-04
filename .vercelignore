@@ -1,0 +1,15 @@
+# Rahasia: JANGAN pernah diunggah. Di Vercel, nilai-nilai ini diisi lewat Environment Variables.
+.env
+.env.*
+
+# Tidak dibutuhkan saat aplikasi berjalan di Vercel
+.venv/
+__pycache__/
+.pytest_cache/
+.uv-python/
+staticfiles/
+tests/
+docs/
+spike_m1.py
+suara_lokal.py
+jalankan_suara.cmd

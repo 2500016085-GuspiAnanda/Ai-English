@@ -13,23 +13,29 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent   # folder proyek (tempat manage.py)
 load_dotenv(BASE_DIR / ".env")
 
-# Produksi = backend berjalan di Render (Render mengisi env RENDER=true). Frontend ada di Netlify.
+# Produksi = berjalan di Vercel (Vercel mengisi env VERCEL=1) atau Render (RENDER=true).
+# Vercel: halaman web + Django satu proyek, satu alamat. Render: backend saja, halaman di Netlify.
+ON_VERCEL = os.environ.get("VERCEL") == "1"
 ON_RENDER = os.environ.get("RENDER") == "true"
+PRODUKSI = ON_VERCEL or ON_RENDER
 
 # Kunci untuk menandatangani cookie/token (mis. login admin). Di produksi WAJIB diisi lewat env DJANGO_SECRET_KEY:
 # lebih baik aplikasi menolak jalan daripada berjalan dengan kunci yang tertulis di kode publik.
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or ("" if ON_RENDER else "dev-only-tidak-untuk-produksi")
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or ("" if PRODUKSI else "dev-only-tidak-untuk-produksi")
 if not SECRET_KEY:
     from django.core.exceptions import ImproperlyConfigured
-    raise ImproperlyConfigured("DJANGO_SECRET_KEY wajib diisi di Environment Variables Render")
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY wajib diisi di Environment Variables (Vercel/Render)")
 
-# DEBUG menampilkan detail error ke pengunjung: nyala di lokal, mati di Render (kecuali dinyalakan sengaja)
-DEBUG = os.environ.get("DJANGO_DEBUG", "0" if ON_RENDER else "1") == "1"
+# DEBUG menampilkan detail error ke pengunjung: nyala di lokal, mati di produksi (kecuali dinyalakan sengaja)
+DEBUG = os.environ.get("DJANGO_DEBUG", "0" if PRODUKSI else "1") == "1"
 
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+# Domain deployment Vercel (produksi, cabang, tiap deployment) diizinkan otomatis dari env bawaan Vercel
+ALLOWED_HOSTS += [h for h in (os.environ.get(k) for k in
+                              ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL")) if h]
 if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):          # mis. ai-english-tutor-api.onrender.com, diisi Render
     ALLOWED_HOSTS.append(os.environ["RENDER_EXTERNAL_HOSTNAME"])
-if ON_RENDER:
+if PRODUKSI:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")   # HTTPS diputus di proxy Render
     SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True                # cookie login admin hanya lewat HTTPS
     CSRF_TRUSTED_ORIGINS = [f"https://{h}" for h in ALLOWED_HOSTS if h not in ("localhost", "127.0.0.1")]
@@ -110,3 +116,6 @@ STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "public" / "static"]
 # Tujuan `collectstatic` (dijalankan saat build di Render); WhiteNoise menyajikannya, terutama CSS panel admin.
 STATIC_ROOT = BASE_DIR / "staticfiles"
+# Di Vercel tidak ada langkah collectstatic: WhiteNoise mencari file langsung di public/static dan di folder
+# static milik app (mis. CSS panel admin), lewat "finders" yang sama dengan yang dipakai runserver.
+WHITENOISE_USE_FINDERS = ON_VERCEL
