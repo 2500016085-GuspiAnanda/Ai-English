@@ -94,8 +94,15 @@ WSGI_APPLICATION = "config.wsgi.application"
 # Database yang sama dengan versi FastAPI: PostgreSQL dari DATABASE_URL di .env.
 # conn_max_age: koneksi dipakai ulang antar-request (mirip pool di db.py);
 # conn_health_checks: koneksi diuji dulu, karena database serverless bisa memutus koneksi diam.
+# Spasi/tanda kutip yang ikut tertempel saat mengisi env di dasbor dibuang dulu.
+_DATABASE_URL = os.environ.get("DATABASE_URL", "").strip().strip("\"'")
+if PRODUKSI and not _DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured(   # isi alamat tidak ditampilkan: berisi password database
+        f"DATABASE_URL {'kosong' if not _DATABASE_URL else f'tidak diawali postgresql:// (panjang {len(_DATABASE_URL)})'}"
+        " di Environment Variables: isi dengan connection string Neon")
 DATABASES = {
-    "default": dj_database_url.config(env="DATABASE_URL", conn_max_age=60, conn_health_checks=True),
+    "default": dj_database_url.parse(_DATABASE_URL, conn_max_age=60, conn_health_checks=True) if _DATABASE_URL else {},
 }
 
 AUTH_PASSWORD_VALIDATORS = [
